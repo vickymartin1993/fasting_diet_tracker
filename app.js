@@ -207,9 +207,11 @@ const grad = c => `linear-gradient(145deg, ${c}, ${c}aa 60%, #6366f1)`;
 function hero() {
   const el = $('hero'), now = new Date(), today = ymd(now), te = entry(today);
   const s = S();
-  // latest logged intake that is not in the future
+  const yesterday = addDays(today, -1);
+  // latest logged intake from today or yesterday that is not in the future
   let last = null, lastDate = null;
   for (const d of live().reverse()) {
+    if (d < yesterday) break;
     const lm = lastMeal(data.days[d]); if (!lm) continue;
     const t = at(d, lm);
     if (t <= now) { last = t; lastDate = d; break; }
@@ -226,7 +228,7 @@ function hero() {
     const h = (now - last) / 36e5, z = zone(h);
     const next = h < s.goodMin ? s.goodMin : h < s.goodMax ? s.goodMax : null;
     const prog = Math.min(100, (h / s.goodMin) * 100);
-    const sinceTxt = (lastDate === today || lastDate === addDays(today, -1)) ? fmtClock(last) : `${lastDate} ${fmtClock(last)}`;
+    const sinceTxt = fmtClock(last);
     el.style.background = grad(z.c);
     el.innerHTML = `<div class="sub">Fasting since ${sinceTxt}</div><div class="big">${fmtDur(now - last)}</div>
       <div class="sub">${z.t} · ${z.msg}</div><div class="quote">${pickMsg(phaseFor(h), Math.floor(h), h)}</div><div class="bar"><i style="width:${prog}%"></i></div>
@@ -238,8 +240,9 @@ function hero() {
     const z = zone(y.h);
     const l7 = fasts.slice(-7), avg = l7.reduce((a, x) => a + x.h, 0) / l7.length;
     el.style.background = grad(z.c);
+    const subMsg = ateToday ? `${z.t} · ${z.msg}` : 'No meal logged yesterday or today – log a meal to start the timer.';
     el.innerHTML = `<div class="sub">${y.d === today ? "Last night's fast" : 'Last fast (' + y.d + ')'}</div><div class="big">${fmtHM(y.h)}</div>
-      <div class="sub">${z.t} · ${z.msg}</div><div class="quote">${pickMsg(dayPhase(now.getHours()), now.getHours(), y.h)}</div>
+      <div class="sub">${subMsg}</div><div class="quote">${pickMsg(dayPhase(now.getHours()), now.getHours(), y.h)}</div>
       <div class="pills">${pills.concat([`7-day avg: ${fmtHM(avg)}`]).map(p => `<span>${p}</span>`).join('')}</div>`;
   }
 }
