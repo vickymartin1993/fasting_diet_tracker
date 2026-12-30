@@ -44,6 +44,7 @@ const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
 const at = (date, t) => new Date(`${date}T${t}:00`);
 const hm = t => { const [h, m] = t.split(':').map(Number); return h + m / 60; };
+const firstMeal = e => [e.breakfast, e.lunch, e.dinner, e.extra].filter(Boolean).sort()[0] || null;
 const lastMeal = e => [e.extra, e.dinner, e.lunch, e.breakfast].filter(Boolean).sort().pop();
 const fmtHM = h => `${Math.floor(h)}h ${pad(Math.round((h % 1) * 60) % 60)}m`;
 const fmtClock = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -51,10 +52,10 @@ const fmtDur = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${p
 
 function fastingHours(date) {
   const prev = entry(addDays(date, -1)), cur = entry(date);
-  if (!prev || !cur || !cur.breakfast) return null;
-  const lm = lastMeal(prev);
-  if (!lm) return null;
-  const h = (at(date, cur.breakfast) - at(addDays(date, -1), lm)) / 36e5;
+  if (!prev || !cur) return null;
+  const lm = lastMeal(prev), fm = firstMeal(cur);
+  if (!lm || !fm) return null;
+  const h = (at(date, fm) - at(addDays(date, -1), lm)) / 36e5;
   return h > 0 ? h : null;
 }
 function zone(h) {
@@ -120,7 +121,12 @@ async function readRemote(id) {
   const g = await gh('/gists/' + id);
   const f = g.files[FILE];
   if (!f) return emptyData();
-  const raw = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
+  let raw = f.content;
+  if (f.truncated) {
+    const rr = await fetch(f.raw_url);
+    if (!rr.ok) { const e = new Error(`GitHub raw ${rr.status}`); e.status = rr.status; throw e; }
+    raw = await rr.text();
+  }
   return normalize(JSON.parse(raw)); // throws on bad JSON -> we abort instead of overwriting
 }
 const writeRemote = (id, d) => gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content: JSON.stringify(d, null, 1) } } }) });
@@ -202,11 +208,11 @@ function hero() {
   const el = $('hero'), now = new Date(), today = ymd(now), te = entry(today);
   const s = S();
   // latest logged intake that is not in the future
-  let last = null;
+  let last = null, lastDate = null;
   for (const d of live().reverse()) {
     const lm = lastMeal(data.days[d]); if (!lm) continue;
     const t = at(d, lm);
-    if (t <= now) { last = t; break; }
+    if (t <= now) { last = t; lastDate = d; break; }
   }
   const dinnerDone = te && te.dinner && at(today, te.dinner) <= now;
   const ateToday = te && [te.breakfast, te.lunch, te.dinner, te.extra].some(t => t && at(today, t) <= now);
@@ -220,8 +226,9 @@ function hero() {
     const h = (now - last) / 36e5, z = zone(h);
     const next = h < s.goodMin ? s.goodMin : h < s.goodMax ? s.goodMax : null;
     const prog = Math.min(100, (h / s.goodMin) * 100);
+    const sinceTxt = (lastDate === today || lastDate === addDays(today, -1)) ? fmtClock(last) : `${lastDate} ${fmtClock(last)}`;
     el.style.background = grad(z.c);
-    el.innerHTML = `<div class="sub">Fasting since ${fmtClock(last)}</div><div class="big">${fmtDur(now - last)}</div>
+    el.innerHTML = `<div class="sub">Fasting since ${sinceTxt}</div><div class="big">${fmtDur(now - last)}</div>
       <div class="sub">${z.t} · ${z.msg}</div><div class="quote">${pickMsg(phaseFor(h), Math.floor(h), h)}</div><div class="bar"><i style="width:${prog}%"></i></div>
       <div class="sub">${next ? `${fmtHM(next - h)} to ${next}h (at ${fmtClock(new Date(last.getTime() + next * 36e5))})` : 'Past your upper limit of ' + s.goodMax + 'h'}</div>
       <div class="pills">${pills.map(p => `<span>${p}</span>`).join('')}</div>`;
@@ -244,7 +251,7 @@ function rangeDates() {
   const d = live(); if (!d.length) return [];
   const end = ymd(new Date()), first = d[0];
   let start = rangeDays ? addDays(end, -(rangeDays - 1)) : first;
-  if (start < first && rangeDays) start = first < start ? start : first;
+  if (start < first && rangeDays) start = first;
   const out = []; for (let x = start; x <= end; x = addDays(x, 1)) out.push(x);
   return out;
 }
@@ -269,9 +276,8 @@ function renderCharts(dates) {
   const ma = dates.map((d, i) => { const w = wt.slice(Math.max(0, i - 6), i + 1).filter(x => x !== null); return w.length ? +(w.reduce((a, b) => a + b, 0) / w.length).toFixed(2) : null; });
   draw('weightChart', { type: 'line', data: { labels: dates, datasets: [
     { label: 'Weight', data: wt, borderColor: '#6366f1', backgroundColor: '#6366f1', spanGaps: true, tension: .2, pointRadius: 3 },
-    line('7-day avg', ma, '#f59e0b'), line('Target ' + s.target, fill(s.target), '#22c55e', [6, 4])] },
+    { ...line('7-day avg', ma, '#f59e0b'), spanGaps: true }, line('Target ' + s.target, fill(s.target), '#22c55e', [6, 4])] },
     options: { plugins: { legend: { display: true } } } });
-  charts.weightChart.data.datasets[1].spanGaps = true;
 
   const dn = dates.map(d => { const e = entry(d); return e && e.dinner ? hm(e.dinner) : null; });
   const fmtH = v => `${Math.floor(v)}:${pad(Math.round((v % 1) * 60))}`;
@@ -322,7 +328,7 @@ function renderCards(dates) {
 const fmtClockH = v => `${Math.floor(v) % 12 || 12}${v % 1 ? ':' + pad(Math.round((v % 1) * 60)) : ''} ${v >= 12 ? 'pm' : 'am'}`;
 
 function renderHistory() {
-  const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   $('hist').innerHTML = '<tr><th>Date</th><th>Bkfst</th><th>ACV</th><th>Lunch</th><th>Dinner</th><th>Snack</th><th>Kg</th><th>Fast</th><th>Sleep</th><th>Mood</th></tr>' +
     live().reverse().map(d => { const e = data.days[d], h = fastingHours(d);
       return `<tr class="clk ${dayKind(d)}" data-d="${d}"><td>${d}</td><td>${e.breakfast || ''}</td><td>${e.acv ? '✅' : ''}</td><td>${e.lunch || ''}</td><td>${e.dinner || ''}</td><td>${e.extra || ''}</td><td>${e.weight ?? ''}</td>
@@ -386,7 +392,7 @@ function renderProgress() {
   days.forEach(d => { const k = periodKey(d, start); if (!P[k]) { P[k] = { k, days: [], fasts: [], c: [0, 0, 0], dinners: [], sleeps: [], beds: [], es: [], wLast: null, first: d }; order.push(k); } P[k].days.push(d); });
   fasts.forEach(f => { const p = P[periodKey(f.d, start)]; if (p) { p.fasts.push(f.h); p.c[bucketOf(f.h)]++; } });
   order.forEach(k => { const p = P[k]; p.days.forEach(d => { const e = data.days[d]; if (e.weight) p.wLast = e.weight; if (e.dinner) p.dinners.push(hm(e.dinner)); const si = sleepInfo(e); if (si) { p.sleeps.push(si.h); if (e.bed && e.wake) p.beds.push(e.bed); } p.es.push(e); }); });
-  let prev = w0, cum = null;
+  let prev = w0;
   const rows = order.map(k => {
     const p = P[k];
     p.change = p.wLast !== null && prev !== null ? p.wLast - prev : null;
@@ -397,7 +403,6 @@ function renderProgress() {
     return p;
   });
   const label = p => pmode === 'month' ? new Date(p.k + '-15T12:00:00').toLocaleDateString([], { month: 'short', year: '2-digit' }) : p.k;
-  const sg = v => v === null ? '–' : `<b style="color:${v <= 0 ? '#16a34a' : '#dc2626'}">${v > 0 ? '+' : ''}${v.toFixed(1)}</b>`;
   $('progList').innerHTML = rows.slice().reverse().map(p => {
     const col = v => v === null ? 'var(--muted)' : v <= 0 ? '#16a34a' : '#dc2626';
     const txt = v => v === null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(1)} kg`;
@@ -479,7 +484,7 @@ const outOfWindow = (k, v) => { const w = WIN[k]; return v && (hm(v) < w[0] || h
 function validateDay() {
   const errs = [];
   TIMES.forEach(k => { const m = outOfWindow(k, $(k).value); if (m) errs.push(m); });
-  const seq = ['breakfast', 'lunch', 'dinner'].filter(k => $(k).value);
+  const seq = ['breakfast', 'lunch', 'dinner', 'extra'].filter(k => $(k).value);
   for (let i = 1; i < seq.length; i++) if (hm($(seq[i]).value) <= hm($(seq[i - 1]).value)) errs.push(`${WIN[seq[i]][2]} must be after ${WIN[seq[i - 1]][2].toLowerCase()}.`);
   return errs;
 }
@@ -491,8 +496,9 @@ $('save').onclick = () => {
   if ($('acv').checked) e.acv = true;
   if ($('weight').value) e.weight = parseFloat($('weight').value);
   if ($('hunger').value) e.hunger = +$('hunger').value;
-  if ($('bed').value && $('wake').value) { e.bed = $('bed').value; e.wake = $('wake').value; }
-  else { const old = entry(d); if (old && old.sleep) e.sleep = old.sleep; }
+  if ($('bed').value) e.bed = $('bed').value;
+  if ($('wake').value) e.wake = $('wake').value;
+  if (!e.bed && !e.wake) { const old = entry(d); if (old && old.sleep) e.sleep = old.sleep; }
   if (curMood) e.mood = curMood;
   if ($('notes').value.trim()) e.notes = $('notes').value.trim();
   if (!Object.keys(e).length) { $('saveMsg').textContent = 'Nothing to save.'; return; }
@@ -522,6 +528,8 @@ $('saveTargets').onclick = () => {
   const v = id => parseFloat($(id).value);
   const n = { target: v('s_target'), base: v('s_base'), goodMin: v('s_goodMin'), goodMax: v('s_goodMax'), dinnerGoal: v('s_dinnerGoal'), dinnerMax: v('s_dinnerMax') };
   if (Object.values(n).some(isNaN)) return alert('Fill all target fields.');
+  if (n.base > n.goodMin || n.goodMin > n.goodMax) return alert('Fasting targets must satisfy: Baseline ≤ Good from ≤ Good until.');
+  if (n.dinnerGoal > n.dinnerMax) return alert('Dinner goal must be at or before Dinner limit.');
   if (!$('s_sleepBed').value || !$('s_sleepWake').value || !sleepSpan($('s_sleepBed').value, $('s_sleepWake').value)) return alert('Set a valid goal bedtime and wake-up.');
   data.settings = { ...n, sleepBed: $('s_sleepBed').value, sleepWake: $('s_sleepWake').value, updated: Date.now() }; commit(); fillForm();
 };
